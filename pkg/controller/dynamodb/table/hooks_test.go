@@ -106,6 +106,54 @@ func TestCreatePatch(t *testing.T) {
 				},
 			},
 		},
+		"PayPerRequestIgnoresZeroThroughputInSpec": {
+			args: args{
+				t: &svcsdk.DescribeTableOutput{
+					Table: &svcsdk.TableDescription{
+						BillingModeSummary: &svcsdk.BillingModeSummary{BillingMode: ptr.To(svcsdk.BillingModePayPerRequest)},
+						ProvisionedThroughput: &svcsdk.ProvisionedThroughputDescription{
+							ReadCapacityUnits:  aws.Int64(0),
+							WriteCapacityUnits: aws.Int64(0),
+						},
+					},
+				},
+				p: &svcapitypes.TableParameters{
+					BillingMode: ptr.To(svcsdk.BillingModePayPerRequest),
+					ProvisionedThroughput: &svcapitypes.ProvisionedThroughput{
+						ReadCapacityUnits:  aws.Int64(0),
+						WriteCapacityUnits: aws.Int64(0),
+					},
+				},
+			},
+			want: want{
+				patch: &svcapitypes.TableParameters{},
+			},
+		},
+		"SwitchToPayPerRequestPatchesOnlyBillingMode": {
+			args: args{
+				t: &svcsdk.DescribeTableOutput{
+					Table: &svcsdk.TableDescription{
+						BillingModeSummary: &svcsdk.BillingModeSummary{BillingMode: ptr.To(svcsdk.BillingModeProvisioned)},
+						ProvisionedThroughput: &svcsdk.ProvisionedThroughputDescription{
+							ReadCapacityUnits:  aws.Int64(int64(readCapacityUnits)),
+							WriteCapacityUnits: aws.Int64(int64(writeCapacityUnits)),
+						},
+					},
+				},
+				p: &svcapitypes.TableParameters{
+					BillingMode: ptr.To(svcsdk.BillingModePayPerRequest),
+					ProvisionedThroughput: &svcapitypes.ProvisionedThroughput{
+						ReadCapacityUnits:  aws.Int64(int64(readCapacityUnits)),
+						WriteCapacityUnits: aws.Int64(int64(writeCapacityUnits)),
+					},
+				},
+			},
+			want: want{
+				patch: &svcapitypes.TableParameters{
+					BillingMode: ptr.To(svcsdk.BillingModePayPerRequest),
+				},
+			},
+		},
 		"SameKMSMasterKeyButDifferentIDs": {
 			args: args{
 				kmsClient: func(mock *mockkms.MockKMSAPI) {
@@ -250,6 +298,33 @@ func TestIsCoreResourceUpToDate(t *testing.T) {
 			},
 			want: want{
 				result: false,
+			},
+		},
+		"PayPerRequestWithZeroThroughputInSpec": {
+			args: args{
+				t: svcsdk.DescribeTableOutput{
+					Table: &svcsdk.TableDescription{
+						BillingModeSummary: &svcsdk.BillingModeSummary{BillingMode: ptr.To(svcsdk.BillingModePayPerRequest)},
+						ProvisionedThroughput: &svcsdk.ProvisionedThroughputDescription{
+							ReadCapacityUnits:  aws.Int64(0),
+							WriteCapacityUnits: aws.Int64(0),
+						},
+					},
+				},
+				p: svcapitypes.Table{
+					Spec: svcapitypes.TableSpec{
+						ForProvider: svcapitypes.TableParameters{
+							BillingMode: ptr.To(svcsdk.BillingModePayPerRequest),
+							ProvisionedThroughput: &svcapitypes.ProvisionedThroughput{
+								ReadCapacityUnits:  aws.Int64(0),
+								WriteCapacityUnits: aws.Int64(0),
+							},
+						},
+					},
+				},
+			},
+			want: want{
+				result: true,
 			},
 		},
 		"SameKMSMasterKeyButDifferentIDs": {

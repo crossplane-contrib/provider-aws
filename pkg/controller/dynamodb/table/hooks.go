@@ -378,6 +378,10 @@ func buildLocalIndexes(indexes []*svcsdk.LocalSecondaryIndexDescription) []*svca
 // *dynamodb.TableDescription
 func (e *updateClient) createPatch(ctx context.Context, in *svcsdk.DescribeTableOutput, spec *svcapitypes.TableParameters) (*svcapitypes.TableParameters, error) {
 	target := spec.DeepCopy()
+	// older releases late-initialised a zero throughput here
+	if pointer.StringValue(target.BillingMode) == svcsdk.BillingModePayPerRequest {
+		target.ProvisionedThroughput = nil
+	}
 	currentParams := &svcapitypes.TableParameters{}
 	if err := lateInitialize(currentParams, in); err != nil {
 		return nil, err
