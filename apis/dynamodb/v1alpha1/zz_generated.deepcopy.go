@@ -3137,6 +3137,11 @@ func (in *TableParameters) DeepCopyInto(out *TableParameters) {
 			}
 		}
 	}
+	if in.TimeToLiveSpecification != nil {
+		in, out := &in.TimeToLiveSpecification, &out.TimeToLiveSpecification
+		*out = new(TimeToLiveSpecification)
+		(*in).DeepCopyInto(*out)
+	}
 	out.CustomTableParameters = in.CustomTableParameters
 }
 
@@ -3240,6 +3245,11 @@ func (in *TimeToLiveSpecification) DeepCopyInto(out *TimeToLiveSpecification) {
 	if in.AttributeName != nil {
 		in, out := &in.AttributeName, &out.AttributeName
 		*out = new(string)
+		**out = **in
+	}
+	if in.Enabled != nil {
+		in, out := &in.Enabled, &out.Enabled
+		*out = new(bool)
 		**out = **in
 	}
 }

@@ -21,13 +21,18 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/aws/awserr"
 	svcsdk "github.com/aws/aws-sdk-go/service/dynamodb"
 	kmstypes "github.com/aws/aws-sdk-go/service/kms"
+	"github.com/crossplane/crossplane-runtime/pkg/meta"
+	"github.com/crossplane/crossplane-runtime/pkg/test"
 	"github.com/golang/mock/gomock"
 	"github.com/google/go-cmp/cmp"
+	"github.com/pkg/errors"
 	"k8s.io/utils/ptr"
 
 	svcapitypes "github.com/crossplane-contrib/provider-aws/apis/dynamodb/v1alpha1"
+	mockdynamodb "github.com/crossplane-contrib/provider-aws/pkg/clients/mock/dynamodbiface"
 	mockkms "github.com/crossplane-contrib/provider-aws/pkg/clients/mock/kmsiface"
 )
 
@@ -399,6 +404,180 @@ func TestIsPitrUpToDate(t *testing.T) {
 			got := isPitrUpToDate(&tc.args.t, tc.args.pitrStatusBool)
 			if diff := cmp.Diff(tc.want.result, got); diff != "" {
 				t.Errorf("r: -want, +got:\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestIsTTLUpToDate(t *testing.T) {
+	type args struct {
+		spec *svcapitypes.TimeToLiveSpecification
+		d    *svcsdk.TimeToLiveDescription
+	}
+
+	cases := map[string]struct {
+		args args
+		want bool
+	}{
+		"UnsetButEnabledInAws": {
+			args: args{
+				d: &svcsdk.TimeToLiveDescription{AttributeName: aws.String("expiresAt"), TimeToLiveStatus: aws.String(svcsdk.TimeToLiveStatusEnabled)},
+			},
+			want: true,
+		},
+		"Enabled": {
+			args: args{
+				spec: &svcapitypes.TimeToLiveSpecification{AttributeName: aws.String("expiresAt"), Enabled: aws.Bool(true)},
+				d:    &svcsdk.TimeToLiveDescription{AttributeName: aws.String("expiresAt"), TimeToLiveStatus: aws.String(svcsdk.TimeToLiveStatusEnabled)},
+			},
+			want: true,
+		},
+		"Enabling": {
+			args: args{
+				spec: &svcapitypes.TimeToLiveSpecification{AttributeName: aws.String("expiresAt"), Enabled: aws.Bool(true)},
+				d:    &svcsdk.TimeToLiveDescription{AttributeName: aws.String("expiresAt"), TimeToLiveStatus: aws.String(svcsdk.TimeToLiveStatusEnabling)},
+			},
+			want: true,
+		},
+		"Disabling": {
+			args: args{
+				spec: &svcapitypes.TimeToLiveSpecification{AttributeName: aws.String("expiresAt"), Enabled: aws.Bool(false)},
+				d:    &svcsdk.TimeToLiveDescription{TimeToLiveStatus: aws.String(svcsdk.TimeToLiveStatusDisabling)},
+			},
+			want: true,
+		},
+		"EnabledNotSetIsDisabled": {
+			args: args{
+				spec: &svcapitypes.TimeToLiveSpecification{AttributeName: aws.String("expiresAt")},
+				d:    &svcsdk.TimeToLiveDescription{TimeToLiveStatus: aws.String(svcsdk.TimeToLiveStatusDisabled)},
+			},
+			want: true,
+		},
+		"NeedsEnabling": {
+			args: args{
+				spec: &svcapitypes.TimeToLiveSpecification{AttributeName: aws.String("expiresAt"), Enabled: aws.Bool(true)},
+				d:    &svcsdk.TimeToLiveDescription{TimeToLiveStatus: aws.String(svcsdk.TimeToLiveStatusDisabled)},
+			},
+			want: false,
+		},
+		"NeedsDisabling": {
+			args: args{
+				spec: &svcapitypes.TimeToLiveSpecification{AttributeName: aws.String("expiresAt"), Enabled: aws.Bool(false)},
+				d:    &svcsdk.TimeToLiveDescription{AttributeName: aws.String("expiresAt"), TimeToLiveStatus: aws.String(svcsdk.TimeToLiveStatusEnabled)},
+			},
+			want: false,
+		},
+		"DifferentAttribute": {
+			args: args{
+				spec: &svcapitypes.TimeToLiveSpecification{AttributeName: aws.String("ttl"), Enabled: aws.Bool(true)},
+				d:    &svcsdk.TimeToLiveDescription{AttributeName: aws.String("expiresAt"), TimeToLiveStatus: aws.String(svcsdk.TimeToLiveStatusEnabled)},
+			},
+			want: false,
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got := isTTLUpToDate(tc.args.spec, tc.args.d)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("isTTLUpToDate(...): -want, +got:\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestUpdateTTL(t *testing.T) {
+	const tableName = "example"
+	errBoom := errors.New("boom")
+	errTooSoon := awserr.New("ValidationException", "Time to live has been modified multiple times within a fixed interval", nil)
+
+	describeTTL := func(m *mockdynamodb.MockDynamoDBAPI, d *svcsdk.TimeToLiveDescription) {
+		m.EXPECT().DescribeTimeToLiveWithContext(gomock.Any(), &svcsdk.DescribeTimeToLiveInput{TableName: aws.String(tableName)}).
+			Return(&svcsdk.DescribeTimeToLiveOutput{TimeToLiveDescription: d}, nil)
+	}
+	updateTTL := func(m *mockdynamodb.MockDynamoDBAPI, s *svcsdk.TimeToLiveSpecification, err error) {
+		m.EXPECT().UpdateTimeToLiveWithContext(gomock.Any(), &svcsdk.UpdateTimeToLiveInput{TableName: aws.String(tableName), TimeToLiveSpecification: s}).
+			Return(&svcsdk.UpdateTimeToLiveOutput{}, err)
+	}
+	enabled := &svcsdk.TimeToLiveDescription{AttributeName: aws.String("expiresAt"), TimeToLiveStatus: aws.String(svcsdk.TimeToLiveStatusEnabled)}
+	disabled := &svcsdk.TimeToLiveDescription{TimeToLiveStatus: aws.String(svcsdk.TimeToLiveStatusDisabled)}
+
+	cases := map[string]struct {
+		spec   *svcapitypes.TimeToLiveSpecification
+		client func(m *mockdynamodb.MockDynamoDBAPI)
+		want   error
+	}{
+		"UnsetMakesNoCalls": {
+			client: func(m *mockdynamodb.MockDynamoDBAPI) {},
+		},
+		"UpToDateMakesNoUpdate": {
+			spec: &svcapitypes.TimeToLiveSpecification{AttributeName: aws.String("expiresAt"), Enabled: aws.Bool(true)},
+			client: func(m *mockdynamodb.MockDynamoDBAPI) {
+				describeTTL(m, enabled)
+			},
+		},
+		"Enable": {
+			spec: &svcapitypes.TimeToLiveSpecification{AttributeName: aws.String("expiresAt"), Enabled: aws.Bool(true)},
+			client: func(m *mockdynamodb.MockDynamoDBAPI) {
+				describeTTL(m, disabled)
+				updateTTL(m, &svcsdk.TimeToLiveSpecification{AttributeName: aws.String("expiresAt"), Enabled: aws.Bool(true)}, nil)
+			},
+		},
+		"EnableWhileDisabling": {
+			spec: &svcapitypes.TimeToLiveSpecification{AttributeName: aws.String("expiresAt"), Enabled: aws.Bool(true)},
+			client: func(m *mockdynamodb.MockDynamoDBAPI) {
+				describeTTL(m, &svcsdk.TimeToLiveDescription{TimeToLiveStatus: aws.String(svcsdk.TimeToLiveStatusDisabling)})
+				updateTTL(m, &svcsdk.TimeToLiveSpecification{AttributeName: aws.String("expiresAt"), Enabled: aws.Bool(true)}, nil)
+			},
+		},
+		"DisableUsesCurrentAttribute": {
+			spec: &svcapitypes.TimeToLiveSpecification{Enabled: aws.Bool(false)},
+			client: func(m *mockdynamodb.MockDynamoDBAPI) {
+				describeTTL(m, enabled)
+				updateTTL(m, &svcsdk.TimeToLiveSpecification{AttributeName: aws.String("expiresAt"), Enabled: aws.Bool(false)}, nil)
+			},
+		},
+		"RenameDisablesFirst": {
+			spec: &svcapitypes.TimeToLiveSpecification{AttributeName: aws.String("ttl"), Enabled: aws.Bool(true)},
+			client: func(m *mockdynamodb.MockDynamoDBAPI) {
+				describeTTL(m, enabled)
+				updateTTL(m, &svcsdk.TimeToLiveSpecification{AttributeName: aws.String("expiresAt"), Enabled: aws.Bool(false)}, nil)
+			},
+		},
+		"ChangedWithinTheHourIsRetriedLater": {
+			spec: &svcapitypes.TimeToLiveSpecification{AttributeName: aws.String("expiresAt"), Enabled: aws.Bool(true)},
+			client: func(m *mockdynamodb.MockDynamoDBAPI) {
+				describeTTL(m, disabled)
+				updateTTL(m, &svcsdk.TimeToLiveSpecification{AttributeName: aws.String("expiresAt"), Enabled: aws.Bool(true)}, errTooSoon)
+			},
+		},
+		"UpdateError": {
+			spec: &svcapitypes.TimeToLiveSpecification{AttributeName: aws.String("expiresAt"), Enabled: aws.Bool(true)},
+			client: func(m *mockdynamodb.MockDynamoDBAPI) {
+				describeTTL(m, disabled)
+				updateTTL(m, &svcsdk.TimeToLiveSpecification{AttributeName: aws.String("expiresAt"), Enabled: aws.Bool(true)}, errBoom)
+			},
+			want: errors.Wrap(errBoom, errUpdateTTL),
+		},
+		"DescribeError": {
+			spec: &svcapitypes.TimeToLiveSpecification{AttributeName: aws.String("expiresAt"), Enabled: aws.Bool(true)},
+			client: func(m *mockdynamodb.MockDynamoDBAPI) {
+				m.EXPECT().DescribeTimeToLiveWithContext(gomock.Any(), gomock.Any()).Return(nil, errBoom)
+			},
+			want: errors.Wrap(errBoom, errDescribeTTL),
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			m := mockdynamodb.NewMockDynamoDBAPI(gomock.NewController(t))
+			tc.client(m)
+			cr := &svcapitypes.Table{Spec: svcapitypes.TableSpec{ForProvider: svcapitypes.TableParameters{TimeToLiveSpecification: tc.spec}}}
+			meta.SetExternalName(cr, tableName)
+
+			err := (&updateClient{client: m}).updateTTL(context.Background(), cr)
+			if diff := cmp.Diff(tc.want, err, test.EquateErrors()); diff != "" {
+				t.Errorf("updateTTL(...): -want error, +got error:\n%s", diff)
 			}
 		})
 	}
