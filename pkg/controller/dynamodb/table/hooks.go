@@ -126,7 +126,12 @@ func (c *customConnector) Connect(ctx context.Context, cr *svcapitypes.Table) (m
 	return newExternal(c.kube, svcsdk.New(sess), opts), nil
 }
 
-func (e *updateClient) postUpdate(ctx context.Context, cr *svcapitypes.Table, obj *svcsdk.UpdateTableOutput, _ managed.ExternalUpdate, _ error) (managed.ExternalUpdate, error) {
+func (e *updateClient) postUpdate(ctx context.Context, cr *svcapitypes.Table, obj *svcsdk.UpdateTableOutput, _ managed.ExternalUpdate, err error) (managed.ExternalUpdate, error) {
+	// an empty UpdateTable always fails
+	if err != nil && !e.tableUnchanged {
+		return managed.ExternalUpdate{}, err
+	}
+
 	cbresult, err := e.client.DescribeContinuousBackups(&svcsdk.DescribeContinuousBackupsInput{
 		TableName: pointer.ToOrNilIfZeroValue(meta.GetExternalName(cr)),
 	})
@@ -586,6 +591,9 @@ func pitrStatusToBool(pitrStatus *string) bool {
 type updateClient struct {
 	client    svcsdkapi.DynamoDBAPI
 	clientkms kmsiface.KMSAPI
+
+	// set by preUpdate when only PITR or TTL need updating
+	tableUnchanged bool
 }
 
 func (e *updateClient) preUpdate(ctx context.Context, cr *svcapitypes.Table, u *svcsdk.UpdateTableInput) error { //nolint:gocyclo
@@ -649,6 +657,8 @@ func (e *updateClient) preUpdate(ctx context.Context, cr *svcapitypes.Table, u *
 		}
 	case len(gsiUpdates) != 0:
 		filtered.SetGlobalSecondaryIndexUpdates(gsiUpdates)
+	default:
+		e.tableUnchanged = true
 	}
 
 	*u = *filtered

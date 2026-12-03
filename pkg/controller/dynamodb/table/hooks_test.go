@@ -25,6 +25,7 @@ import (
 	svcsdk "github.com/aws/aws-sdk-go/service/dynamodb"
 	kmstypes "github.com/aws/aws-sdk-go/service/kms"
 	"github.com/crossplane/crossplane-runtime/pkg/meta"
+	"github.com/crossplane/crossplane-runtime/pkg/reconciler/managed"
 	"github.com/crossplane/crossplane-runtime/pkg/test"
 	"github.com/golang/mock/gomock"
 	"github.com/google/go-cmp/cmp"
@@ -578,6 +579,59 @@ func TestUpdateTTL(t *testing.T) {
 			err := (&updateClient{client: m}).updateTTL(context.Background(), cr)
 			if diff := cmp.Diff(tc.want, err, test.EquateErrors()); diff != "" {
 				t.Errorf("updateTTL(...): -want error, +got error:\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestPostUpdate(t *testing.T) {
+	const tableName = "example"
+	errBoom := errors.New("boom")
+
+	cases := map[string]struct {
+		tableUnchanged bool
+		err            error
+		client         func(m *mockdynamodb.MockDynamoDBAPI)
+		want           error
+	}{
+		"UpdateTableErrorIsReturned": {
+			err:    errBoom,
+			client: func(m *mockdynamodb.MockDynamoDBAPI) {},
+			want:   errBoom,
+		},
+		"EmptyUpdateTableErrorStillUpdatesTTL": {
+			tableUnchanged: true,
+			err:            errBoom,
+			client: func(m *mockdynamodb.MockDynamoDBAPI) {
+				m.EXPECT().DescribeContinuousBackups(gomock.Any()).Return(&svcsdk.DescribeContinuousBackupsOutput{
+					ContinuousBackupsDescription: &svcsdk.ContinuousBackupsDescription{
+						PointInTimeRecoveryDescription: &svcsdk.PointInTimeRecoveryDescription{PointInTimeRecoveryStatus: aws.String(svcsdk.PointInTimeRecoveryStatusDisabled)},
+					},
+				}, nil)
+				m.EXPECT().DescribeTimeToLiveWithContext(gomock.Any(), gomock.Any()).Return(&svcsdk.DescribeTimeToLiveOutput{
+					TimeToLiveDescription: &svcsdk.TimeToLiveDescription{TimeToLiveStatus: aws.String(svcsdk.TimeToLiveStatusDisabled)},
+				}, nil)
+				m.EXPECT().UpdateTimeToLiveWithContext(gomock.Any(), &svcsdk.UpdateTimeToLiveInput{
+					TableName:               aws.String(tableName),
+					TimeToLiveSpecification: &svcsdk.TimeToLiveSpecification{AttributeName: aws.String("expiresAt"), Enabled: aws.Bool(true)},
+				}).Return(&svcsdk.UpdateTimeToLiveOutput{}, nil)
+			},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			m := mockdynamodb.NewMockDynamoDBAPI(gomock.NewController(t))
+			tc.client(m)
+			cr := &svcapitypes.Table{Spec: svcapitypes.TableSpec{ForProvider: svcapitypes.TableParameters{
+				TimeToLiveSpecification: &svcapitypes.TimeToLiveSpecification{AttributeName: aws.String("expiresAt"), Enabled: aws.Bool(true)},
+			}}}
+			meta.SetExternalName(cr, tableName)
+
+			u := &updateClient{client: m, tableUnchanged: tc.tableUnchanged}
+			_, err := u.postUpdate(context.Background(), cr, nil, managed.ExternalUpdate{}, tc.err)
+			if diff := cmp.Diff(tc.want, err, test.EquateErrors()); diff != "" {
+				t.Errorf("postUpdate(...): -want error, +got error:\n%s", diff)
 			}
 		})
 	}
