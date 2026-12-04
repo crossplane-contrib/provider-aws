@@ -22,6 +22,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/aws/aws-sdk-go/aws/awserr"
 	svcsdk "github.com/aws/aws-sdk-go/service/dynamodb"
 	svcsdkapi "github.com/aws/aws-sdk-go/service/dynamodb/dynamodbiface"
 	"github.com/aws/aws-sdk-go/service/kms"
@@ -50,6 +51,10 @@ import (
 
 const (
 	errResolveKMSMasterKeyArn = "cannot resolve kms master key ARN"
+	errDescribeTTL            = "cannot describe time to live"
+	errUpdateTTL              = "cannot update time to live"
+
+	errCodeValidationException = "ValidationException"
 )
 
 // SetupTable adds a controller that reconciles Table.
@@ -121,7 +126,12 @@ func (c *customConnector) Connect(ctx context.Context, cr *svcapitypes.Table) (m
 	return newExternal(c.kube, svcsdk.New(sess), opts), nil
 }
 
-func (e *updateClient) postUpdate(_ context.Context, cr *svcapitypes.Table, obj *svcsdk.UpdateTableOutput, _ managed.ExternalUpdate, _ error) (managed.ExternalUpdate, error) {
+func (e *updateClient) postUpdate(ctx context.Context, cr *svcapitypes.Table, obj *svcsdk.UpdateTableOutput, _ managed.ExternalUpdate, err error) (managed.ExternalUpdate, error) {
+	// an empty UpdateTable always fails
+	if err != nil && !e.tableUnchanged {
+		return managed.ExternalUpdate{}, err
+	}
+
 	cbresult, err := e.client.DescribeContinuousBackups(&svcsdk.DescribeContinuousBackupsInput{
 		TableName: pointer.ToOrNilIfZeroValue(meta.GetExternalName(cr)),
 	})
@@ -147,7 +157,7 @@ func (e *updateClient) postUpdate(_ context.Context, cr *svcapitypes.Table, obj 
 		}
 	}
 
-	return managed.ExternalUpdate{}, nil
+	return managed.ExternalUpdate{}, e.updateTTL(ctx, cr)
 }
 
 func preObserve(_ context.Context, cr *svcapitypes.Table, obj *svcsdk.DescribeTableInput) error {
@@ -368,6 +378,10 @@ func buildLocalIndexes(indexes []*svcsdk.LocalSecondaryIndexDescription) []*svca
 // *dynamodb.TableDescription
 func (e *updateClient) createPatch(ctx context.Context, in *svcsdk.DescribeTableOutput, spec *svcapitypes.TableParameters) (*svcapitypes.TableParameters, error) {
 	target := spec.DeepCopy()
+	// older releases late-initialised a zero throughput here
+	if pointer.StringValue(target.BillingMode) == svcsdk.BillingModePayPerRequest {
+		target.ProvisionedThroughput = nil
+	}
 	currentParams := &svcapitypes.TableParameters{}
 	if err := lateInitialize(currentParams, in); err != nil {
 		return nil, err
@@ -488,7 +502,90 @@ func (e *updateClient) isUpToDate(ctx context.Context, cr *svcapitypes.Table, re
 		return false, "", nil
 	}
 
-	return true, "", nil
+	if cr.Spec.ForProvider.TimeToLiveSpecification == nil {
+		return true, "", nil
+	}
+	ttl, err := e.describeTTL(ctx, cr)
+	if err != nil {
+		return false, "", err
+	}
+	return isTTLUpToDate(cr.Spec.ForProvider.TimeToLiveSpecification, ttl), "", nil
+}
+
+func (e *updateClient) describeTTL(ctx context.Context, cr *svcapitypes.Table) (*svcsdk.TimeToLiveDescription, error) {
+	out, err := e.client.DescribeTimeToLiveWithContext(ctx, &svcsdk.DescribeTimeToLiveInput{
+		TableName: pointer.ToOrNilIfZeroValue(meta.GetExternalName(cr)),
+	})
+	if err != nil {
+		return nil, errors.Wrap(err, errDescribeTTL)
+	}
+	return out.TimeToLiveDescription, nil
+}
+
+func isTTLEnabled(d *svcsdk.TimeToLiveDescription) bool {
+	if d == nil {
+		return false
+	}
+	switch pointer.StringValue(d.TimeToLiveStatus) {
+	case string(svcapitypes.TimeToLiveStatus_ENABLED), string(svcapitypes.TimeToLiveStatus_ENABLING):
+		return true
+	}
+	return false
+}
+
+// unset leaves TTL managed outside Crossplane alone
+func isTTLUpToDate(spec *svcapitypes.TimeToLiveSpecification, d *svcsdk.TimeToLiveDescription) bool {
+	if spec == nil {
+		return true
+	}
+	enabled := isTTLEnabled(d)
+	if ptr.Deref(spec.Enabled, false) != enabled {
+		return false
+	}
+	return !enabled || pointer.StringValue(spec.AttributeName) == pointer.StringValue(d.AttributeName)
+}
+
+func (e *updateClient) updateTTL(ctx context.Context, cr *svcapitypes.Table) error {
+	spec := cr.Spec.ForProvider.TimeToLiveSpecification
+	if spec == nil {
+		return nil
+	}
+	current, err := e.describeTTL(ctx, cr)
+	if err != nil {
+		return err
+	}
+	if isTTLUpToDate(spec, current) {
+		return nil
+	}
+
+	next := &svcsdk.TimeToLiveSpecification{
+		AttributeName: spec.AttributeName,
+		Enabled:       ptr.To(ptr.Deref(spec.Enabled, false)),
+	}
+	// disabling and renaming both need the current attribute
+	if isTTLEnabled(current) {
+		next = &svcsdk.TimeToLiveSpecification{
+			AttributeName: current.AttributeName,
+			Enabled:       ptr.To(false),
+		}
+	}
+
+	_, err = e.client.UpdateTimeToLiveWithContext(ctx, &svcsdk.UpdateTimeToLiveInput{
+		TableName:               pointer.ToOrNilIfZeroValue(meta.GetExternalName(cr)),
+		TimeToLiveSpecification: next,
+	})
+	if isTTLChangeTooSoon(err) {
+		// one change per hour; retried next poll
+		return nil
+	}
+	return errors.Wrap(err, errUpdateTTL)
+}
+
+func isTTLChangeTooSoon(err error) bool {
+	var aerr awserr.Error
+	return errors.As(err, &aerr) &&
+		aerr.Code() == errCodeValidationException &&
+		strings.Contains(aerr.Message(), "multiple times within a fixed interval")
 }
 
 func pitrStatusToBool(pitrStatus *string) bool {
@@ -498,6 +595,9 @@ func pitrStatusToBool(pitrStatus *string) bool {
 type updateClient struct {
 	client    svcsdkapi.DynamoDBAPI
 	clientkms kmsiface.KMSAPI
+
+	// set by preUpdate when only PITR or TTL need updating
+	tableUnchanged bool
 }
 
 func (e *updateClient) preUpdate(ctx context.Context, cr *svcapitypes.Table, u *svcsdk.UpdateTableInput) error { //nolint:gocyclo
@@ -561,6 +661,8 @@ func (e *updateClient) preUpdate(ctx context.Context, cr *svcapitypes.Table, u *
 		}
 	case len(gsiUpdates) != 0:
 		filtered.SetGlobalSecondaryIndexUpdates(gsiUpdates)
+	default:
+		e.tableUnchanged = true
 	}
 
 	*u = *filtered

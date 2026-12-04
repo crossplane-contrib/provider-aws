@@ -11,6 +11,10 @@ resources:
         from:
           operation: UpdateContinuousBackups
           path: PointInTimeRecoverySpecification.PointInTimeRecoveryEnabled
+      TimeToLiveSpecification:
+        from:
+          operation: UpdateTimeToLive
+          path: TimeToLiveSpecification
     exceptions:
       errors:
         404:

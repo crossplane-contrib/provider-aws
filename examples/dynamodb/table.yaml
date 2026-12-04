@@ -124,3 +124,23 @@ spec:
     billingMode: PAY_PER_REQUEST
   providerConfigRef:
     name: example
+---
+apiVersion: dynamodb.aws.crossplane.io/v1alpha1
+kind: Table
+metadata:
+  name: sample-table-with-ttl
+spec:
+  forProvider:
+    region: us-east-1
+    attributeDefinitions:
+      - attributeName: attribute1
+        attributeType: S
+    keySchema:
+      - attributeName: attribute1
+        keyType: HASH
+    billingMode: PAY_PER_REQUEST
+    timeToLiveSpecification:
+      attributeName: expiresAt
+      enabled: true
+  providerConfigRef:
+    name: example
