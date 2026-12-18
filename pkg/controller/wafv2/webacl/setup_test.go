@@ -38,6 +38,30 @@ type args struct {
 	//	cache    *cache
 }
 
+// TestObserveEmptyRegion verifies that the first WebACL can proceed to creation.
+func TestObserveEmptyRegion(t *testing.T) {
+	cr := &svcapitypes.WebACL{}
+	cr.Spec.ForProvider.Scope = aws.String(svcsdk.ScopeRegional)
+	meta.SetExternalName(cr, "first-web-acl")
+
+	client := &fake.MockWAFV2Client{
+		MockListWebACLs: func(*svcsdk.ListWebACLsInput) (*svcsdk.ListWebACLsOutput, error) {
+			return &svcsdk.ListWebACLsOutput{}, nil
+		},
+		MockGetWebACLWithContext: func(*svcsdk.GetWebACLInput) (*svcsdk.GetWebACLOutput, error) {
+			t.Fatal("GetWebACL called after AWS returned no ACLs")
+			return nil, nil
+		},
+	}
+	observation, err := newCustomExternal(nil, client, nil).Observe(context.Background(), cr)
+	if err != nil {
+		t.Fatalf("Observe returned an error: %v", err)
+	}
+	if observation.ResourceExists {
+		t.Fatal("Observe reported that the WebACL exists in an empty region")
+	}
+}
+
 func TestIsUpToDate(t *testing.T) {
 	webAclName := "webacl"
 	webAclId := "88c4049f-eba9-4666-b9a9-f6aec5b5b41b"
