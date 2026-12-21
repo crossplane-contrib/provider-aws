@@ -620,6 +620,16 @@ func TestUpdateTTL(t *testing.T) {
 				updateTTL(m, &svcsdk.TimeToLiveSpecification{AttributeName: aws.String("expiresAt"), Enabled: aws.Bool(false)}, nil)
 			},
 		},
+		"EnableWithoutAttributeNameMakesNoCalls": {
+			spec:   &svcapitypes.TimeToLiveSpecification{Enabled: aws.Bool(true)},
+			client: func(m *mockdynamodb.MockDynamoDBAPI) {},
+			want:   errors.New(errTTLAttributeNameRequired),
+		},
+		"EnableWithEmptyAttributeNameMakesNoCalls": {
+			spec:   &svcapitypes.TimeToLiveSpecification{AttributeName: aws.String(""), Enabled: aws.Bool(true)},
+			client: func(m *mockdynamodb.MockDynamoDBAPI) {},
+			want:   errors.New(errTTLAttributeNameRequired),
+		},
 		"ChangedWithinTheHourIsRetriedLater": {
 			spec: &svcapitypes.TimeToLiveSpecification{AttributeName: aws.String("expiresAt"), Enabled: aws.Bool(true)},
 			client: func(m *mockdynamodb.MockDynamoDBAPI) {

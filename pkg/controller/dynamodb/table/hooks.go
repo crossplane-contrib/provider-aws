@@ -50,9 +50,10 @@ import (
 )
 
 const (
-	errResolveKMSMasterKeyArn = "cannot resolve kms master key ARN"
-	errDescribeTTL            = "cannot describe time to live"
-	errUpdateTTL              = "cannot update time to live"
+	errResolveKMSMasterKeyArn   = "cannot resolve kms master key ARN"
+	errDescribeTTL              = "cannot describe time to live"
+	errUpdateTTL                = "cannot update time to live"
+	errTTLAttributeNameRequired = "cannot enable time to live without an attribute name"
 
 	errCodeValidationException = "ValidationException"
 )
@@ -549,6 +550,9 @@ func (e *updateClient) updateTTL(ctx context.Context, cr *svcapitypes.Table) err
 	spec := cr.Spec.ForProvider.TimeToLiveSpecification
 	if spec == nil {
 		return nil
+	}
+	if ptr.Deref(spec.Enabled, false) && pointer.StringValue(spec.AttributeName) == "" {
+		return errors.New(errTTLAttributeNameRequired)
 	}
 	current, err := e.describeTTL(ctx, cr)
 	if err != nil {
