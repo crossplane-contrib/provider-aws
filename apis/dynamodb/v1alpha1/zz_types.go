@@ -832,6 +832,8 @@ type TimeToLiveDescription struct {
 // +kubebuilder:skipversion
 type TimeToLiveSpecification struct {
 	AttributeName *string `json:"attributeName,omitempty"`
+
+	Enabled *bool `json:"enabled,omitempty"`
 }
 
 // +kubebuilder:skipversion

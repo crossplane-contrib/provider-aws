@@ -180,8 +180,11 @@ type TableParameters struct {
 	TableClass *string `json:"tableClass,omitempty"`
 	// A list of key-value pairs to label the table. For more information, see Tagging
 	// for DynamoDB (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Tagging.html).
-	Tags                  []*Tag `json:"tags,omitempty"`
-	CustomTableParameters `json:",inline"`
+	Tags []*Tag `json:"tags,omitempty"`
+	// Represents the settings used to enable or disable Time to Live for the specified
+	// table.
+	TimeToLiveSpecification *TimeToLiveSpecification `json:"timeToLiveSpecification,omitempty"`
+	CustomTableParameters   `json:",inline"`
 }
 
 // TableSpec defines the desired state of Table
