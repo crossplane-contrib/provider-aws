@@ -164,7 +164,7 @@ func (e *customExternal) Observe(ctx context.Context, cr *svcapitypes.WebACL) (m
 	if err != nil {
 		return managed.ExternalObservation{}, err
 	}
-	if len(ls.WebACLs) == 0 && aws.StringValue(ls.NextMarker) == "" {
+	if len(ls.WebACLs) == 0 {
 		return managed.ExternalObservation{ResourceExists: false}, nil
 	}
 	for n, webACLSummary := range ls.WebACLs {
